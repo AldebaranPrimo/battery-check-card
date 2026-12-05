@@ -61,6 +61,32 @@ const STRINGS = {
     categories: { safety: "Sicurezza", openings: "Porte e finestre", motion: "Movimento", climate: "Clima",
       buttons: "Pulsanti e telecomandi", other: "Altro", noArea: "Senza area" },
   },
+cs: {
+    title: "Baterie",
+    replace: (names) => `Vyměnit baterie: ${names}`,
+    watch: (names) => `Docházející baterie: ${names}`,
+    allGood: (low) => `Všechny baterie nad ${low} %`,
+    summaryBad: (n, w, m, ok) => `${n} k výměně · ${w} dochází · ${m} neodpovídá · ${ok} v pořádku`,
+    summaryWatch: (c, m, ok) => `Žádná pod ${c} % · ${m} neodpovídá · ${ok} v pořádku`,
+    summaryGood: (ok, m) => `${ok} senzorů · ${m} neodpovídá`,
+    head: (s, m) => `${s} senzorů · ${m} mobilních zařízení`,
+    groupReplace: (c) => (c === null ? "Vyměnit" : `Vyměnit (pod ${c} %)`),
+    groupWatch: (c, l) => `Sledovat (${c}–${l} %)`,
+    groupDead: "Neodpovídá",
+    groupOk: (l) => `V pořádku (${l} % a více)`,
+    groupMobile: "Telefony, hodinky a lokátory",
+    low: "slabá",
+    changed: (t) => `vyměněna ${t}`,
+    silent: (t) => `neodpovídá (${t})`,
+    notify: "Upozornění na vybitou baterii", notifyOn: "zapnuto", notifyOff: "vypnuto", notifyMissing: "nenalezeno",
+    trend: "posledních 30 dní",
+    charging: "nabíjení", full: "plně nabito", discharging: "používá se", notCharging: "nenabíjí se",
+    and: "a", more: (n) => `dalších ${n}`,
+    footer: "Klepnutím na baterii zobrazíte podrobnosti.",
+    none: "Nebyly nalezeny žádné baterie. Zkontrolujte, zda mají vaše senzory baterií nastaveno device_class: battery.",
+    categories: { safety: "Bezpečnost", openings: "Dveře a okna", motion: "Pohyb", climate: "Klimatizace",
+      buttons: "Tlačítka a ovladače", other: "Ostatní", noArea: "Bez místnosti" },
+  },
 };
 
 const COLORS = {
@@ -180,7 +206,9 @@ class BatteryCheckCard extends HTMLElement {
       const category = (CATEGORY_RULES.find(([, cls]) => cls.some((x) => k.includes(x))) || ["other"])[0];
       const areaId = e.area_id || dev.area_id;
       const raw = c.names[id] || st.attributes.friendly_name || "";
-      let name = raw.replace(/\s*(battery(\s*(level|low))?|batteria(\s*(livello|bassa|scarica))?)\s*$/i, "").trim();
+      // add filter for removing cs text 
+      //let name = raw.replace(/\s*(battery(\s*(level|low))?|batteria(\s*(livello|bassa|scarica))?)\s*$/i, "").trim();
+      let name = raw.replace(/\s*(battery(\s*(level|low))?|batteria(\s*(livello|bassa|scarica))?|((úroveň|stav|slabá)\s+)?bateri[eí])\s*$/i, "").trim();
       if (!name) name = dev.name_by_user || dev.name || id;
       if (!c.names[id]) name = name.replace(/^./, (x) => x.toUpperCase());
       return { id, st, name, binary, value: binary ? null : num(st), lowFlag: binary && st.state === "on", flagged: !binary && flaggedDev.has(e.device_id), deadBinary: binary && UNAVAILABLE.includes(st.state),

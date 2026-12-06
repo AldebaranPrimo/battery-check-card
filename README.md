@@ -38,8 +38,8 @@ In HACS, search for **Battery Check Card** and download it. Alternatively, HACS 
 
 ### Manual
 
-Copy `battery-check-card.js` to `/config/www/`, then add a dashboard resource (Settings → Dashboards → three dots →
-Resources) with URL `/local/battery-check-card.js` and type **JavaScript module**.
+Copy `battery-check-card_2.js` to `/config/www/`, then add a dashboard resource (Settings → Dashboards → three dots →
+Resources) with URL `/local/battery-check-card_2.js` and type **JavaScript module**.
 
 ## Configuration
 
@@ -62,6 +62,12 @@ mobile:
   - sensor.e_bike_battery    # show it with the phones and trackers
 names:
   sensor.th_a4c1_battery: Kitchen thermometer
+name_prefix:
+  - M_
+  - Zigbee_
+name_suffix:
+  - battery level
+  - battery
 ```
 
 | Option | Default | Description |
@@ -77,11 +83,13 @@ names:
 | `notify_entity` | none | An automation (or any entity) that sends your low-battery notification. A line at the bottom shows whether it is on, off or not found, and updates when it changes. |
 | `notify_text` | *Low-battery notification*, translated | Label of that line, e.g. `Daily notification for batteries under 2%`. |
 | `names` | none | Map of entity id to the name shown on the card. |
+| `name_prefix` | `M_` | Prefix or list of prefixes (case-insensitive, plus any following spaces) stripped from the start of battery names and fallback device names. Set to `""` or `[]` to disable. |
+| `name_suffix` | Language defaults | Suffix or list of suffixes (case-insensitive) stripped from the end of battery names. When omitted, uses the active language's `nameSuffixes` together with the English defaults (`battery level`, `battery low`, `battery`). Set to `""` or `[]` to disable. |
 | `show_ok` | `true` | Show the chips of the batteries that are fine. |
 | `show_mobile` | `true` | Show phones, watches and trackers. |
 | `show_storage` | `false` | Show big batteries such as home or vehicle storage (see below). |
 | `trend` | `true` | 30-day trend line on the batteries that need attention. |
-| `language` | Home Assistant language | `en` or `it`; other languages fall back to English. |
+| `language` | Home Assistant language | `en` or `cs`; other languages fall back to English. |
 
 ## How the card decides
 
@@ -90,12 +98,16 @@ names:
   percentage sensor. When the device has both and the binary sensor says the battery is low, the percentage tile goes in
   **Replace** whatever its value.
 - **Not responding**: the state is `unavailable` or `unknown`; the tile says "not responding" with the time it became unavailable.
-- **Names**: the friendly name without a trailing "Battery", "Battery level" or "Battery low"; the device name if
-  nothing is left. Use `names:` to change one.
+- **Names**: the friendly name (or `names:` entry) with any matching `name_prefix` (default `M_`) stripped from the
+  start and any matching `name_suffix` stripped from the end (by default the active language's battery suffixes plus
+  English "Battery level", "Battery low" and "Battery"; for Czech also "úroveň baterie", "stav baterie",
+  "slabá baterie", "úroveň baterií", "stav baterií", "baterie" and "baterií"). If nothing is left, the device name
+  (also without `name_prefix`) or entity id is used. Automatic names have their first letter capitalized. Use `names:` to
+  override a specific battery.
 - **Categories** come from the other entities of the same device, in this order: *Safety* (smoke, carbon monoxide, gas,
   moisture, safety, problem), *Doors and windows* (door, window, opening, garage door, lock), *Motion* (motion,
   occupancy, presence, vibration), *Climate* (temperature, humidity, pressure, CO₂, particles, VOC), *Buttons and
-  remotes* (button and event entities), otherwise *Other*. With `group_by: area` the entity's area is used, or its
+  remotes* (button, event and remote entities), otherwise *Other*. With `group_by: area` the entity's area is used, or its
   device's.
 - **Phones, watches and trackers**: a battery whose device also has a `device_tracker`, or with a `…_battery_state`
   sensor next to its `…_battery_level` (the Companion app does this); the charging state comes from that sensor. This is
@@ -109,7 +121,8 @@ Tap a battery to open its details.
 
 ## Translations
 
-Texts live in the `STRINGS` object at the top of `battery-check-card.js`. Pull requests with new languages are welcome.
+Texts and default `nameSuffixes` live in the `STRINGS` object at the top of `battery-check-card_2.js` (currently
+English `en` and Czech `cs`). Pull requests with new languages are welcome.
 
 ## More cards
 

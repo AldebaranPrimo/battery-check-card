@@ -62,6 +62,10 @@ mobile:
   - sensor.e_bike_battery    # show it with the phones and trackers
 names:
   sensor.th_a4c1_battery: Kitchen thermometer
+name_prefix: "M_"            # "M_Kitchen door" becomes "Kitchen door"
+name_suffix:
+  - "(Zigbee)"
+  - sensor
 ```
 
 | Option | Default | Description |
@@ -77,11 +81,16 @@ names:
 | `notify_entity` | none | An automation (or any entity) that sends your low-battery notification. A line at the bottom shows whether it is on, off or not found, and updates when it changes. |
 | `notify_text` | *Low-battery notification*, translated | Label of that line, e.g. `Daily notification for batteries under 2%`. |
 | `names` | none | Map of entity id to the name shown on the card. |
+| `name_prefix` | none | Text, or list of texts, to remove from the start of the names. Compared literally, upper and lower case alike, after the automatic cleaning (see *Names* below); only one is removed, the longest that matches. It also matches inside a word: `M` turns *Motion* into *Otion*. Names written in `names` are left alone. |
+| `name_suffix` | none | The same, from the end of the names. |
 | `show_ok` | `true` | Show the chips of the batteries that are fine. |
 | `show_mobile` | `true` | Show phones, watches and trackers. |
 | `show_storage` | `false` | Show big batteries such as home or vehicle storage (see below). |
 | `trend` | `true` | 30-day trend line on the batteries that need attention. |
-| `language` | Home Assistant language | `en` or `it`; other languages fall back to English. |
+| `stable_hours` | `72` | Judge a battery on its **stable level**: the median of its real readings (above 0) of the last N hours. Values from 1 to 25 count as 26, the least that holds the 24 readings it needs. `0` = use the current value, as before 1.2.0: this also turns off *Probably exhausted* and the special treatment of a reading of 0. |
+| `exhausted_hours` | `48` | A silent battery is **probably exhausted** only after at least this many hours of real readings below `exhausted_below` in the 7 days before it went silent. |
+| `exhausted_below` | `25` | The level those readings must stay under. |
+| `language` | Home Assistant language | `en`, `it` or `cs`; other languages fall back to English. |
 
 ## How the card decides
 
@@ -89,9 +98,26 @@ names:
   `device_class: battery` (on = low). A low-battery binary sensor gets a tile of its own only when its device has no
   percentage sensor. When the device has both and the binary sensor says the battery is low, the percentage tile goes in
   **Replace** whatever its value.
-- **Not responding**: the state is `unavailable` or `unknown`; the tile says "not responding" with the time it became unavailable.
-- **Names**: the friendly name without a trailing "Battery", "Battery level" or "Battery low"; the device name if
-  nothing is left. Use `names:` to change one.
+- **Stable level** (from 1.2.0): many batteries swing with cold and load, or send odd values now and then, so a
+  battery that is judged on its last value comes and goes from *Replace* every day. The card reads the hourly means
+  of the last `stable_hours` (72) from the long-term statistics and uses their median, so a battery enters *Replace*
+  only after about a day and a half really low and leaves it the same way. A battery above 80% for 6 hours was
+  replaced and counts at once; one that was silent for more than 24 hours starts over. It needs at
+  least 24 hours of readings; until then, and for sensors without statistics, the current value is used. When the
+  current value differs by 10 points or more, the tile or the chip says so.
+- **A reading of 0 is not a battery level** but a missing signal (many integrations report 0 when a device is out of
+  reach): it never puts a battery in *Replace*. For an hour with a 0 in it the card takes the highest reading of that
+  hour, not the mean.
+- **Not responding**: the state is `unavailable` or `unknown`, or it is 0 and there has been no real reading for 24
+  hours; the tile says since when. Silence alone is never a flat battery. As soon as a reading above 0 arrives the
+  battery is no longer *Not responding* nor *Probably exhausted*.
+- **Probably exhausted**: a sensor silent for at least 24 hours **after** a long run of real low readings: at least
+  `exhausted_hours` (48) hours below `exhausted_below` (25%) in the 7 days before it went silent, with the median of
+  the last 24 readings below it too. A sensor that goes silent with a good battery, or was never heard, is only *Not
+  responding*.
+- **Names**: the friendly name without a trailing "Battery", "Battery level" or "Battery low" (Italian and Czech words
+  too); the device name if nothing is left. Use `names:` to change one, `name_prefix:` and `name_suffix:` to clean them
+  all.
 - **Categories** come from the other entities of the same device, in this order: *Safety* (smoke, carbon monoxide, gas,
   moisture, safety, problem), *Doors and windows* (door, window, opening, garage door, lock), *Motion* (motion,
   occupancy, presence, vibration), *Climate* (temperature, humidity, pressure, CO₂, particles, VOC), *Buttons and

@@ -4,9 +4,13 @@
  *
  * Finds sensors with device_class "battery" (percent) and binary sensors with device_class "battery" (on = low)
  * by itself; groups them by what the device does (or by area) and keeps phones, watches and trackers apart.
+ * From 1.2.0 a battery is judged on its stable level (median of the last 72 hours of real readings, from long-term
+ * statistics), not on the last value: dips from cold or load do not come and go. A reading of 0 is never a battery
+ * level but a missing signal. A silent sensor is "probably exhausted" only after a long run of real low readings;
+ * a sensor that goes silent with a good battery is just not responding.
  * https://github.com/AldebaranPrimo/battery-check-card — MIT licence.
  */
-const VERSION = "1.1.1";
+const VERSION = "1.3.0";
 
 const STRINGS = {
   en: {
@@ -14,13 +18,17 @@ const STRINGS = {
     replace: (names) => `Replace batteries: ${names}`,
     watch: (names) => `Batteries running low: ${names}`,
     allGood: (low) => `All batteries above ${low}%`,
-    summaryBad: (n, w, m, ok) => `${n} to replace · ${w} running low · ${m} not responding · ${ok} fine`,
+    summaryBad: (n, w, m, ok, x) => `${x ? `${x} probably exhausted · ` : ""}${n} to replace · ${w} running low · ${m} not responding · ${ok} fine`,
     summaryWatch: (c, m, ok) => `None below ${c}% · ${m} not responding · ${ok} fine`,
     summaryGood: (ok, m) => `${ok} sensors · ${m} not responding`,
     head: (s, m) => `${s} sensors · ${m} mobile devices`,
     groupReplace: (c) => (c === null ? "Replace" : `Replace (below ${c}%)`),
     groupWatch: (c, l) => `Keep an eye on (${c}–${l}%)`,
     groupDead: "Not responding",
+    groupExhausted: "Probably exhausted (silent after a long low run)",
+    empty: "empty",
+    exhausted: (t, v) => `silent ${t}, was at ${v}%`,
+    now: (v) => `now ${v}%`,
     groupOk: (l) => `Fine (${l}% and above)`,
     groupMobile: "Phones, watches and trackers",
     low: "low",
@@ -40,13 +48,17 @@ const STRINGS = {
     replace: (names) => `Cambia le pile: ${names}`,
     watch: (names) => `Pile in calo: ${names}`,
     allGood: (low) => `Tutte le pile sopra il ${low}%`,
-    summaryBad: (n, w, m, ok) => `${n} da cambiare · ${w} in calo · ${m} non rispondono · ${ok} a posto`,
+    summaryBad: (n, w, m, ok, x) => `${x ? `${x} probabilmente esaurit${x === 1 ? "a" : "e"} · ` : ""}${n} da cambiare · ${w} in calo · ${m} non rispondono · ${ok} a posto`,
     summaryWatch: (c, m, ok) => `Nessuna sotto il ${c}% · ${m} non rispondono · ${ok} a posto`,
     summaryGood: (ok, m) => `${ok} sensori · ${m} non rispondono`,
     head: (s, m) => `${s} sensori · ${m} dispositivi mobili`,
     groupReplace: (c) => (c === null ? "Da cambiare" : `Da cambiare (sotto il ${c}%)`),
     groupWatch: (c, l) => `Da tenere d'occhio (${c}-${l}%)`,
     groupDead: "Non rispondono",
+    groupExhausted: "Probabilmente esaurite (zitte dopo un lungo periodo basse)",
+    empty: "finita",
+    exhausted: (t, v) => `zitta ${t}, era al ${v}%`,
+    now: (v) => `adesso ${v}%`,
     groupOk: (l) => `A posto (dal ${l}% in su)`,
     groupMobile: "Telefoni, orologi e tracker",
     low: "bassa",
@@ -61,22 +73,26 @@ const STRINGS = {
     categories: { safety: "Sicurezza", openings: "Porte e finestre", motion: "Movimento", climate: "Clima",
       buttons: "Pulsanti e telecomandi", other: "Altro", noArea: "Senza area" },
   },
-cs: {
+  cs: {
     title: "Baterie",
     replace: (names) => `Vyměnit baterie: ${names}`,
     watch: (names) => `Docházející baterie: ${names}`,
     allGood: (low) => `Všechny baterie nad ${low} %`,
-    summaryBad: (n, w, m, ok) => `${n} k výměně · ${w} dochází · ${m} neodpovídá · ${ok} v pořádku`,
+    summaryBad: (n, w, m, ok, x) => `${x ? `${x} pravděpodobně ${x === 1 ? "vybitá" : x < 5 ? "vybité" : "vybitých"} · ` : ""}${n} k výměně · ${w} dochází · ${m} neodpovídá · ${ok} v pořádku`,
     summaryWatch: (c, m, ok) => `Žádná pod ${c} % · ${m} neodpovídá · ${ok} v pořádku`,
     summaryGood: (ok, m) => `${ok} senzorů · ${m} neodpovídá`,
     head: (s, m) => `${s} senzorů · ${m} mobilních zařízení`,
     groupReplace: (c) => (c === null ? "Vyměnit" : `Vyměnit (pod ${c} %)`),
     groupWatch: (c, l) => `Sledovat (${c}–${l} %)`,
     groupDead: "Neodpovídá",
+    groupExhausted: "Pravděpodobně vybité (mlčí po dlouhém období nízkého stavu)",
+    empty: "vybitá",
+    exhausted: (t, v) => `neodpovídá (${t}), naposledy ${v} %`,
+    now: (v) => `nyní ${v} %`,
     groupOk: (l) => `V pořádku (${l} % a více)`,
     groupMobile: "Telefony, hodinky a lokátory",
     low: "slabá",
-    changed: (t) => `vyměněna ${t}`,
+    changed: (t) => `změněno ${t}`,
     silent: (t) => `neodpovídá (${t})`,
     notify: "Upozornění na vybitou baterii", notifyOn: "zapnuto", notifyOff: "vypnuto", notifyMissing: "nenalezeno",
     trend: "posledních 30 dní",
@@ -120,6 +136,16 @@ const num = (st) => {
   return Number.isFinite(v) ? v : null;
 };
 const glob = (pattern) => new RegExp("^" + String(pattern).split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$");
+// name_prefix and name_suffix: a text or a list of texts, longest first; blank entries are ignored
+const affixes = (v) => [].concat(v ?? []).filter((x) => x.trim()).sort((a, b) => b.length - a.length);
+// removes one prefix and one suffix (the longest that matches), compared literally, upper and lower case alike
+const strip = (name, prefixes, suffixes) => {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const p = prefixes.find((x) => same(name.slice(0, x.length), x));
+  if (p) name = name.slice(p.length).trim();
+  const q = suffixes.find((x) => same(name.slice(-x.length), x));
+  return q ? name.slice(0, -q.length).trim() : name;
+};
 
 class BatteryCheckCard extends HTMLElement {
   static getStubConfig() { return {}; }
@@ -128,19 +154,28 @@ class BatteryCheckCard extends HTMLElement {
     for (const k of ["exclude", "include", "mobile"]) if (config[k] !== undefined && !Array.isArray(config[k])) throw new Error(`${k} must be a list`);
     if (config.names !== undefined && (typeof config.names !== "object" || config.names === null || Array.isArray(config.names)
       || !Object.values(config.names).every((n) => typeof n === "string"))) throw new Error("names must be a map of entity_id: name");
+    for (const k of ["name_prefix", "name_suffix"]) if (config[k] !== undefined && ![].concat(config[k]).every((x) => typeof x === "string")) throw new Error(`${k} must be a text or a list of texts`);
     checkLanguage(config.language);
     if (config.categories !== undefined && (typeof config.categories !== "object" || config.categories === null || Array.isArray(config.categories)
       || !Object.values(config.categories).every(Array.isArray))) throw new Error("categories must be a map of group name: list of entity ids");
     if (config.group_by !== undefined && !["category", "area", "none"].includes(config.group_by)) throw new Error("group_by must be category, area or none");
+    for (const k of ["stable_hours", "exhausted_hours", "exhausted_below"]) if (config[k] !== undefined && !(Number.isFinite(config[k]) && config[k] >= 0)) throw new Error(`${k} must be a number from 0 up`);
     this._config = { critical: 20, low: 50, exclude: [], include: [], mobile: [], names: {}, group_by: "category",
-      categories: {}, show_mobile: true, show_ok: true, show_storage: false, trend: true, ...config };
+      categories: {}, show_mobile: true, show_ok: true, show_storage: false, trend: true,
+      stable_hours: 72, exhausted_hours: 48, exhausted_below: 25, ...config };
     const { critical, low } = this._config;
     if (![critical, low].every((v) => Number.isFinite(v) && v >= 0 && v <= 100)) throw new Error("critical and low must be numbers from 0 to 100");
     if (!(critical < low)) throw new Error("critical must be lower than low");
     this._exclude = this._config.exclude.map(glob);
+    this._prefixes = affixes(this._config.name_prefix);
+    this._suffixes = affixes(this._config.name_suffix);
+    // the stable levels depend on these options: when one changes they are worked out again, not kept for 30 minutes
+    const { stable_hours, exhausted_hours, exhausted_below, include, exclude, mobile, show_storage } = this._config;
+    const stableKey = JSON.stringify([stable_hours, exhausted_hours, exhausted_below, include, exclude, mobile, show_storage]);
+    if (stableKey !== this._stableKey) { this._stableKey = stableKey; this._stable = null; this._stableAt = 0; this._stableBusy = null; }
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this._sig = null;
-    if (this._hass) this._render();
+    if (this._hass) this.hass = this._hass;
   }
 
   set hass(hass) {
@@ -151,6 +186,7 @@ class BatteryCheckCard extends HTMLElement {
     if (sig === this._sig) return;
     this._sig = sig;
     this._render(d);
+    if (this._config.stable_hours) this._loadStable(d);
     if (this._config.trend) this._loadTrend(d);
   }
 
@@ -206,12 +242,20 @@ class BatteryCheckCard extends HTMLElement {
       const category = (CATEGORY_RULES.find(([, cls]) => cls.some((x) => k.includes(x))) || ["other"])[0];
       const areaId = e.area_id || dev.area_id;
       const raw = c.names[id] || st.attributes.friendly_name || "";
-      // add filter for removing cs text 
-      //let name = raw.replace(/\s*(battery(\s*(level|low))?|batteria(\s*(livello|bassa|scarica))?)\s*$/i, "").trim();
-      let name = raw.replace(/\s*(battery(\s*(level|low))?|batteria(\s*(livello|bassa|scarica))?|((úroveň|stav|slabá)\s+)?bateri[eí])\s*$/i, "").trim();
-      if (!name) name = dev.name_by_user || dev.name || id;
+      let name = raw.replace(/\s*(battery(\s*(level|low))?|batteria(\s*(livello|bassa|scarica))?)\s*$|(^|\s+)((úroveň|stav|slabá)\s+)?bateri[eí]\s*$/i, "").trim();
+      const cut = (n) => strip(n, this._prefixes, this._suffixes);
+      if (!c.names[id]) name = cut(name);
+      if (!name) { const own = dev.name_by_user || dev.name || ""; name = cut(own) || own || id; }
       if (!c.names[id]) name = name.replace(/^./, (x) => x.toUpperCase());
-      return { id, st, name, binary, value: binary ? null : num(st), lowFlag: binary && st.state === "on", flagged: !binary && flaggedDev.has(e.device_id), deadBinary: binary && UNAVAILABLE.includes(st.state),
+      const now = binary ? null : num(st), sb = !binary && !mobile && c.stable_hours ? this._stable?.[id] : null;
+      // the present state always comes first, the statistics may be 30 minutes old: a reading above 0 is never silent (and
+      // closes the silence they found), no reading is silent at once, a 0 only if there were no real readings for 24 hours
+      if (sb && now > 0) sb.silent = sb.exhausted = false, sb.since = null;
+      const quiet = !!sb && (now === null || (now <= 0 && sb.silent));
+      // stable level when there are enough real readings, else the current value; a 0 is never a level (missing signal)
+      let value = now !== null && now <= 0 && c.stable_hours && !mobile ? null : now;
+      if (sb) value = quiet ? null : sb.level ?? value;
+      return { id, st, name, binary, value, now, exhausted: quiet && sb.exhausted, silentSince: quiet ? sb.since : null, before: sb?.before, lowFlag: binary && st.state === "on", flagged: !binary && flaggedDev.has(e.device_id), deadBinary: binary && UNAVAILABLE.includes(st.state),
         mobile, storage, category, group: custom[id] || null, area: areaId && areas[areaId] ? areas[areaId].name : null, charge };
     };
 
@@ -226,30 +270,85 @@ class BatteryCheckCard extends HTMLElement {
     const pctFixed = fixed.filter((b) => !b.binary);
     return {
       all,
-      replace: [...pctFixed.filter((b) => b.flagged || (b.value !== null && b.value < c.critical)).sort(order), ...fixed.filter((b) => b.lowFlag)],
+      replace: [...pctFixed.filter((b) => !b.exhausted && (b.flagged || (b.value !== null && b.value < c.critical))).sort(order), ...fixed.filter((b) => b.lowFlag)],
       watch: pctFixed.filter((b) => !b.flagged && b.value !== null && b.value >= c.critical && b.value < c.low).sort(order),
       ok: [...pctFixed.filter((b) => !b.flagged && b.value !== null && b.value >= c.low).sort(order),
         ...fixed.filter((b) => b.binary && !b.lowFlag && !b.deadBinary)],
-      dead: fixed.filter((b) => !b.flagged && (b.binary ? b.deadBinary : b.value === null)).sort((a, b) => a.name.localeCompare(b.name)),
+      exhausted: pctFixed.filter((b) => b.exhausted).sort((a, b) => a.name.localeCompare(b.name)),
+      dead: fixed.filter((b) => !b.flagged && !b.exhausted && (b.binary ? b.deadBinary : b.value === null)).sort((a, b) => a.name.localeCompare(b.name)),
       mobile: all.filter((b) => b.mobile).sort(order),
     };
   }
 
+  // Stable level from hourly long-term statistics (refreshed every 30 minutes): median of the real readings (above 0)
+  // of the last stable_hours, if there are at least 24; a battery above 80% for 6 hours was replaced and counts at once.
+  // Silent = no current reading, or a current 0 and no real reading for 24 hours. Exhausted = silent for 24 hours after at
+  // least exhausted_hours hours of real readings below exhausted_below in the 7 days before, and a median of the last 24
+  // of them below it too. _data() applies these results to the present state, which may have changed in the meantime.
+  async _loadStable(d) {
+    const c = this._config, ids = d.all.filter((b) => !b.binary && !b.mobile).map((b) => b.id);
+    if (!ids.length || !this._hass?.callWS || this._stableBusy || (this._stableAt && Date.now() - this._stableAt < 1800000)) return;
+    const job = this._stableBusy = {};  // setConfig clears it when the options change: a late answer is then dropped
+    const H = 3600000, now = Date.now(), median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+    const read = async (list, hours) => {
+      const r = await this._hass.callWS({ type: "recorder/statistics_during_period", start_time: new Date(now - hours * H).toISOString(), period: "hour", statistic_ids: list, types: ["mean", "min", "max"] });
+      const out = {};
+      // an hour with a 0 in it has a mean pulled down by missing signals: its highest reading is used instead
+      for (const [id, rows] of Object.entries(r || {})) out[id] = rows.map((x) => ({ t: new Date(x.start).getTime(), v: Number.isFinite(x.min) && x.min <= 0 ? x.max : x.mean })).filter((x) => Number.isFinite(x.v) && x.v > 0);
+      return out;
+    };
+    try {
+      const recent = await read(ids, Math.max(c.stable_hours, 26)), st = this._hass.states, res = {};
+      // 26 hours at least: the last hour or two are not in the statistics yet, and a level needs 24 readings
+      // unheard = no real reading for 24 hours; a current 0 between real readings is just a missing message
+      const unheard = (id) => { const p = recent[id] || []; return !p.length || now - (p[p.length - 1].t + H) >= 24 * H; };
+      const quiet = ids.filter((id) => { const v = num(st[id]); return v === null || (v <= 0 && unheard(id)); });
+      const long = quiet.length ? await read(quiet, 30 * 24) : {};
+      for (const id of ids) {
+        // after 24 hours of silence a battery starts over (it may have been replaced): older readings do not count
+        const p = [];
+        if (!unheard(id)) for (const x of recent[id]) { if (p.length && x.t - p[p.length - 1].t > 24 * H) p.length = 0; p.push(x); }
+        const last6 = p.slice(-6), level = p.length < 24 ? null : Math.min(...last6.map((x) => x.v)) >= 80 ? p[p.length - 1].v : Math.round(median(p.map((x) => x.v)));
+        if (!quiet.includes(id)) { res[id] = { level, silent: false, exhausted: false, since: null }; continue; }
+        const q = long[id] || [], lastReal = q.length ? q[q.length - 1].t + H : null;
+        const lc = new Date(st[id]?.last_changed).getTime();
+        const since = Math.min(...[lastReal, lc].filter(Number.isFinite), now);
+        const before = q.filter((x) => x.t < since && x.t >= since - 7 * 24 * H).map((x) => x.v);
+        const tail = before.slice(-24);
+        const exhausted = now - since >= 24 * H && before.filter((v) => v < c.exhausted_below).length >= c.exhausted_hours && tail.length > 0 && median(tail) < c.exhausted_below;
+        res[id] = { level, silent: unheard(id), exhausted, since, before: tail.length ? Math.round(median(tail)) : null };
+      }
+      if (this._stableBusy !== job) return;
+      this._stable = res; this._stableAt = Date.now();
+    } catch (e) {
+      if (this._stableBusy !== job) return;
+      this._stable = null; this._stableAt = Date.now();
+    }
+    this._stableBusy = null;
+    const fresh = this._data();
+    this._render(fresh);
+    if (this._config.trend) this._loadTrend(fresh);
+  }
+
   // 30-day daily means for the batteries that need attention, from long-term statistics (refreshed every 30 minutes)
   async _loadTrend(d) {
-    const ids = [...d.replace, ...d.watch].filter((b) => !b.binary).map((b) => b.id);
+    const ids = [...d.exhausted, ...d.replace, ...d.watch].filter((b) => !b.binary).map((b) => b.id);
     const key = ids.join(",");
     if (!ids.length || !this._hass?.callWS || (this._trendKey === key && Date.now() - this._trendAt < 1800000)) return;
     this._trendKey = key; this._trendAt = Date.now();
     const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 29);
     try {
       const r = await this._hass.callWS({ type: "recorder/statistics_during_period", start_time: start.toISOString(), period: "day", statistic_ids: ids, types: ["mean"] });
+      if (this._trendKey !== key) return;  // another list of batteries was asked for in the meantime
       this._trend = {};
       for (const [id, rows] of Object.entries(r || {})) {
         const pts = rows.map((x) => ({ t: new Date(x.start).getTime(), v: x.mean })).filter((x) => Number.isFinite(x.v) && Number.isFinite(x.t));
         if (pts.length > 1) this._trend[id] = { pts, t0: start.getTime() };
       }
-    } catch (e) { this._trend = {}; }
+    } catch (e) {
+      if (this._trendKey !== key) return;
+      this._trend = {};
+    }
     this._render();
   }
   _spark(id) {
@@ -267,12 +366,17 @@ class BatteryCheckCard extends HTMLElement {
     return b.group ? b.group.g : s.categories[b.category];
   }
 
+  // the current reading, when it is 10 points or more away from the stable level the battery is judged on
+  _nowText(b) { return b.value !== null && b.now > 0 && Math.abs(b.now - b.value) >= 10 ? ` · ${this._lang().s.now(this._fmt(b.now))}` : ""; }
+
   _tile(b, color, cls) {
     const { s } = this._lang(), [c, t] = COLORS[color];
-    const value = b.value !== null ? `${this._fmt(b.value)}<small>%</small>` : b.lowFlag || b.flagged ? esc(s.low) : "—";
-    const detail = (b.binary ? b.deadBinary : b.value === null) ? s.silent(this._ago(b.st.last_changed)) : s.changed(this._ago(b.st.last_changed));
+    const value = b.exhausted ? esc(s.empty) : b.value !== null ? `${this._fmt(b.value)}<small>%</small>` : b.lowFlag || b.flagged ? esc(s.low) : "—";
+    const quiet = b.binary ? b.deadBinary : b.value === null;
+    let detail = b.exhausted ? s.exhausted(this._ago(b.silentSince), b.before) : quiet ? s.silent(this._ago(b.silentSince ?? b.st.last_changed)) : s.changed(this._ago(b.st.last_changed));
+    detail += this._nowText(b);
     const cat = this._group(b);
-    const icon = b.value === null && !b.lowFlag && !b.flagged ? "mdi:battery-unknown" : b.lowFlag || b.flagged || b.value < this._config.critical ? "mdi:battery-alert-variant-outline" : "mdi:battery-50";
+    const icon = b.exhausted ? "mdi:battery-off-outline" : b.value === null && !b.lowFlag && !b.flagged ? "mdi:battery-unknown" : b.lowFlag || b.flagged || b.value < this._config.critical ? "mdi:battery-alert-variant-outline" : "mdi:battery-50";
     return `<div class="tile ${cls}" style="--c:${c};--t:${t}" data-entity="${esc(b.id)}" title="${esc(b.id)}" role="button" tabindex="0">
       <div class="row"><ha-icon icon="${icon}"></ha-icon><span class="name">${esc(b.name)}</span></div>
       <div class="value">${value}</div>
@@ -283,7 +387,7 @@ class BatteryCheckCard extends HTMLElement {
 
   _chip(b) {
     const ok = COLORS.green;
-    const v = b.binary ? "" : ` <b>${this._fmt(b.value)}%</b>`;
+    const v = b.binary ? "" : ` <b>${this._fmt(b.value)}%</b>${esc(this._nowText(b))}`;
     return `<span class="chip dim" style="--c:${ok[0]};--t:${ok[1]}" data-entity="${esc(b.id)}" title="${esc(b.id)}" role="button" tabindex="0"><ha-icon icon="mdi:battery-high"></ha-icon>${esc(b.name)}${v}</span>`;
   }
 
@@ -303,7 +407,7 @@ class BatteryCheckCard extends HTMLElement {
     const c = this._config, { s } = this._lang();
     const names = (list) => this._list(list.map((b) => b.name));
     let banner;
-    if (d.replace.length) banner = ["red", "mdi:battery-alert-variant-outline", s.replace(names(d.replace)), s.summaryBad(d.replace.length, d.watch.length, d.dead.length, d.ok.length)];
+    if (d.replace.length || d.exhausted.length) banner = ["red", "mdi:battery-alert-variant-outline", s.replace(names([...d.exhausted, ...d.replace])), s.summaryBad(d.replace.length, d.watch.length, d.dead.length, d.ok.length, d.exhausted.length)];
     else if (d.watch.length) banner = ["amber", "mdi:battery-50", s.watch(names(d.watch)), s.summaryWatch(c.critical, d.dead.length, d.ok.length)];
     else banner = [null, "mdi:battery-check", s.allGood(c.low), s.summaryGood(d.ok.length, d.dead.length)];
     const [bc, bi, bt, bs] = banner;
@@ -336,6 +440,7 @@ class BatteryCheckCard extends HTMLElement {
       <div class="head"><h2>${esc(c.title ?? s.title)}</h2><span class="note">${esc(s.head(fixedCount, d.mobile.length))}</span></div>
       ${d.all.length ? `<div class="banner ${bc ? "" : "calm"}" ${bc ? `style="--ac:${COLORS[bc][0]};--at:${COLORS[bc][1]}"` : ""}>
         <ha-icon icon="${bi}"></ha-icon><div><b>${esc(bt)}</b><span>${esc(bs)}</span></div></div>` : `<div class="banner calm"><ha-icon icon="mdi:battery-unknown"></ha-icon><div><b>${esc(s.none)}</b></div></div>`}
+      ${d.exhausted.length ? `<div class="group">${esc(s.groupExhausted)}</div><div class="tiles">${d.exhausted.map((b) => this._tile(b, "red", "full")).join("")}</div>` : ""}
       ${d.replace.length ? `<div class="group">${esc(s.groupReplace(d.replace.some((b) => b.flagged || b.lowFlag) ? null : c.critical))}</div><div class="tiles">${d.replace.map((b) => this._tile(b, "red", "full")).join("")}</div>` : ""}
       ${d.watch.length ? `<div class="group">${esc(s.groupWatch(c.critical, c.low))}</div><div class="tiles">${d.watch.map((b) => this._tile(b, "amber", "")).join("")}</div>` : ""}
       ${d.dead.length ? `<div class="group">${esc(s.groupDead)}</div><div class="tiles">${d.dead.map((b) => this._tile(b, "grey", "dim")).join("")}</div>` : ""}

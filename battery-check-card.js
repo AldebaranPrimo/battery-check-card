@@ -5,19 +5,20 @@
  * Finds sensors with device_class "battery" (percent) and binary sensors with device_class "battery" (on = low)
  * by itself; groups them by what the device does (or by area) and keeps phones, watches and trackers apart.
  * From 1.2.0 a battery is judged on its stable level (median of the last 72 hours of real readings, from long-term
- * statistics), not on the last value: dips from cold or load do not come and go. A reading of 0 is never a battery
- * level but a missing signal. A silent sensor is "probably exhausted" only after a long run of real low readings;
- * a sensor that goes silent with a good battery is just not responding.
+ * statistics), not on the last value: dips from cold or load do not come and go. A reading of 0 is not a battery level
+ * but a missing signal, unless the level was seen going down before it and the device still sends its other readings.
+ * A silent sensor is "probably exhausted" only after a long run of real low readings; a sensor that goes silent with a
+ * good battery is just not responding.
  * https://github.com/AldebaranPrimo/battery-check-card — MIT licence.
  */
-const VERSION = "1.3.0";
+const VERSION = "1.3.1";
 
 const STRINGS = {
   en: {
     title: "Batteries",
     replace: (names) => `Replace batteries: ${names}`,
     watch: (names) => `Batteries running low: ${names}`,
-    allGood: (low) => `All batteries above ${low}%`,
+    allGood: (low, m) => `All ${m ? "responding " : ""}batteries above ${low}%`,
     summaryBad: (n, w, m, ok, x) => `${x ? `${x} probably exhausted · ` : ""}${n} to replace · ${w} running low · ${m} not responding · ${ok} fine`,
     summaryWatch: (c, m, ok) => `None below ${c}% · ${m} not responding · ${ok} fine`,
     summaryGood: (ok, m) => `${ok} sensors · ${m} not responding`,
@@ -47,7 +48,7 @@ const STRINGS = {
     title: "Pile",
     replace: (names) => `Cambia le pile: ${names}`,
     watch: (names) => `Pile in calo: ${names}`,
-    allGood: (low) => `Tutte le pile sopra il ${low}%`,
+    allGood: (low, m) => `Tutte le pile ${m ? "che rispondono sono " : ""}sopra il ${low}%`,
     summaryBad: (n, w, m, ok, x) => `${x ? `${x} probabilmente esaurit${x === 1 ? "a" : "e"} · ` : ""}${n} da cambiare · ${w} in calo · ${m} non rispondono · ${ok} a posto`,
     summaryWatch: (c, m, ok) => `Nessuna sotto il ${c}% · ${m} non rispondono · ${ok} a posto`,
     summaryGood: (ok, m) => `${ok} sensori · ${m} non rispondono`,
@@ -77,7 +78,7 @@ const STRINGS = {
     title: "Baterie",
     replace: (names) => `Vyměnit baterie: ${names}`,
     watch: (names) => `Docházející baterie: ${names}`,
-    allGood: (low) => `Všechny baterie nad ${low} %`,
+    allGood: (low, m) => `Všechny baterie${m ? ", které odpovídají, mají" : ""} nad ${low} %`,
     summaryBad: (n, w, m, ok, x) => `${x ? `${x} pravděpodobně ${x === 1 ? "vybitá" : x < 5 ? "vybité" : "vybitých"} · ` : ""}${n} k výměně · ${w} dochází · ${m} neodpovídá · ${ok} v pořádku`,
     summaryWatch: (c, m, ok) => `Žádná pod ${c} % · ${m} neodpovídá · ${ok} v pořádku`,
     summaryGood: (ok, m) => `${ok} senzorů · ${m} neodpovídá`,
@@ -100,7 +101,7 @@ const STRINGS = {
     and: "a", more: (n) => `dalších ${n}`,
     footer: "Klepnutím na baterii zobrazíte podrobnosti.",
     none: "Nebyly nalezeny žádné baterie. Zkontrolujte, zda mají vaše senzory baterií nastaveno device_class: battery.",
-    categories: { safety: "Bezpečnost", openings: "Dveře a okna", motion: "Pohyb", climate: "Klimatizace",
+    categories: { safety: "Bezpečnost", openings: "Dveře a okna", motion: "Pohyb", climate: "Klima",
       buttons: "Tlačítka a ovladače", other: "Ostatní", noArea: "Bez místnosti" },
   },
 };
@@ -182,7 +183,7 @@ class BatteryCheckCard extends HTMLElement {
     this._hass = hass;
     const d = this._data();
     const nid = this._config.notify_entity;
-    const sig = d.all.map((b) => `${b.id}=${b.st?.state}`).join("|") + (nid ? `|${nid}=${hass.states?.[nid]?.state}` : "") + "|" + Math.floor(Date.now() / 300000) + "|" + this._lang().locale;
+    const sig = d.all.map((b) => `${b.id}=${b.st?.state},${b.flagged},${b.charge}`).join("|") + (nid ? `|${nid}=${hass.states?.[nid]?.state}` : "") + "|" + Math.floor(Date.now() / 300000) + "|" + this._lang().locale;
     if (sig === this._sig) return;
     this._sig = sig;
     this._render(d);
@@ -227,6 +228,11 @@ class BatteryCheckCard extends HTMLElement {
     const excluded = (id) => this._exclude.some((r) => r.test(id));
 
     const pctIds = Object.keys(states).filter((id) => (id.startsWith("sensor.") && states[id].attributes.device_class === "battery") || c.include.includes(id));
+    // the device still sends: another entity of it, not a battery, was updated in the last 24 hours and at least an hour after
+    // the battery (a restart of Home Assistant gives every entity the same date, silent ones too)
+    const time = (id) => new Date(states[id]?.last_updated).getTime();
+    const alive = (id) => (siblings[reg[id]?.device_id] || []).some((x) => /^(binary_)?sensor\./.test(x) && states[x] && !pctIds.includes(x)
+      && states[x].attributes.device_class !== "battery" && !UNAVAILABLE.includes(states[x].state) && Date.now() - time(x) < 86400000 && time(x) - time(id) >= 3600000);
     const devWithPct = new Set(pctIds.map((id) => reg[id]?.device_id).filter(Boolean));
     const lowIds = Object.keys(states).filter((id) => id.startsWith("binary_sensor.") && states[id].attributes.device_class === "battery");
     // devices with a percent sensor whose low-battery binary sensor says "low": their percent tile goes in Replace
@@ -252,10 +258,12 @@ class BatteryCheckCard extends HTMLElement {
       // closes the silence they found), no reading is silent at once, a 0 only if there were no real readings for 24 hours
       if (sb && now > 0) sb.silent = sb.exhausted = false, sb.since = null;
       const quiet = !!sb && (now === null || (now <= 0 && sb.silent));
+      // flat: at 0 for 24 hours after its level was seen going down, on a device that still sends its other readings
+      const flat = quiet && now === 0 && sb.silent && sb.dropped && alive(id);
       // stable level when there are enough real readings, else the current value; a 0 is never a level (missing signal)
       let value = now !== null && now <= 0 && c.stable_hours && !mobile ? null : now;
       if (sb) value = quiet ? null : sb.level ?? value;
-      return { id, st, name, binary, value, now, exhausted: quiet && sb.exhausted, silentSince: quiet ? sb.since : null, before: sb?.before, lowFlag: binary && st.state === "on", flagged: !binary && flaggedDev.has(e.device_id), deadBinary: binary && UNAVAILABLE.includes(st.state),
+      return { id, st, name, binary, value, now, flat, exhausted: quiet && !flat && sb.exhausted, silentSince: quiet ? sb.since : null, before: sb?.before, lowFlag: binary && st.state === "on", flagged: !binary && flaggedDev.has(e.device_id), deadBinary: binary && UNAVAILABLE.includes(st.state),
         mobile, storage, category, group: custom[id] || null, area: areaId && areas[areaId] ? areas[areaId].name : null, charge };
     };
 
@@ -266,16 +274,16 @@ class BatteryCheckCard extends HTMLElement {
     ].filter((b) => c.show_storage || !b.storage);
 
     const fixed = all.filter((b) => !b.mobile);
-    const order = (a, b) => (a.value ?? 999) - (b.value ?? 999) || a.name.localeCompare(b.name);
+    const level = (b) => (b.flat ? 0 : b.value ?? 999), order = (a, b) => level(a) - level(b) || a.name.localeCompare(b.name);
     const pctFixed = fixed.filter((b) => !b.binary);
     return {
       all,
-      replace: [...pctFixed.filter((b) => !b.exhausted && (b.flagged || (b.value !== null && b.value < c.critical))).sort(order), ...fixed.filter((b) => b.lowFlag)],
+      replace: [...pctFixed.filter((b) => !b.exhausted && (b.flagged || b.flat || (b.value !== null && b.value < c.critical))).sort(order), ...fixed.filter((b) => b.lowFlag)],
       watch: pctFixed.filter((b) => !b.flagged && b.value !== null && b.value >= c.critical && b.value < c.low).sort(order),
       ok: [...pctFixed.filter((b) => !b.flagged && b.value !== null && b.value >= c.low).sort(order),
         ...fixed.filter((b) => b.binary && !b.lowFlag && !b.deadBinary)],
       exhausted: pctFixed.filter((b) => b.exhausted).sort((a, b) => a.name.localeCompare(b.name)),
-      dead: fixed.filter((b) => !b.flagged && !b.exhausted && (b.binary ? b.deadBinary : b.value === null)).sort((a, b) => a.name.localeCompare(b.name)),
+      dead: fixed.filter((b) => !b.flagged && !b.flat && !b.exhausted && (b.binary ? b.deadBinary : b.value === null)).sort((a, b) => a.name.localeCompare(b.name)),
       mobile: all.filter((b) => b.mobile).sort(order),
     };
   }
@@ -284,7 +292,9 @@ class BatteryCheckCard extends HTMLElement {
   // of the last stable_hours, if there are at least 24; a battery above 80% for 6 hours was replaced and counts at once.
   // Silent = no current reading, or a current 0 and no real reading for 24 hours. Exhausted = silent for 24 hours after at
   // least exhausted_hours hours of real readings below exhausted_below in the 7 days before, and a median of the last 24
-  // of them below it too. _data() applies these results to the present state, which may have changed in the meantime.
+  // of them below it too. Dropped = in the 7 days before the last real reading at least 24 hours of real readings, and a
+  // median of the last 12 of them below exhausted_below: without it a 0 is only a missing signal. _data() applies these results
+  // to the present state, which may have changed in the meantime.
   async _loadStable(d) {
     const c = this._config, ids = d.all.filter((b) => !b.binary && !b.mobile).map((b) => b.id);
     if (!ids.length || !this._hass?.callWS || this._stableBusy || (this._stableAt && Date.now() - this._stableAt < 1800000)) return;
@@ -316,7 +326,9 @@ class BatteryCheckCard extends HTMLElement {
         const before = q.filter((x) => x.t < since && x.t >= since - 7 * 24 * H).map((x) => x.v);
         const tail = before.slice(-24);
         const exhausted = now - since >= 24 * H && before.filter((v) => v < c.exhausted_below).length >= c.exhausted_hours && tail.length > 0 && median(tail) < c.exhausted_below;
-        res[id] = { level, silent: unheard(id), exhausted, since, before: tail.length ? Math.round(median(tail)) : null };
+        const last7 = q.filter((x) => x.t >= lastReal - 7 * 24 * H);
+        const dropped = last7.length >= 24 && median(last7.slice(-12).map((x) => x.v)) < c.exhausted_below;
+        res[id] = { level, silent: unheard(id), exhausted, dropped, since, before: tail.length ? Math.round(median(tail)) : null };
       }
       if (this._stableBusy !== job) return;
       this._stable = res; this._stableAt = Date.now();
@@ -371,12 +383,12 @@ class BatteryCheckCard extends HTMLElement {
 
   _tile(b, color, cls) {
     const { s } = this._lang(), [c, t] = COLORS[color];
-    const value = b.exhausted ? esc(s.empty) : b.value !== null ? `${this._fmt(b.value)}<small>%</small>` : b.lowFlag || b.flagged ? esc(s.low) : "—";
+    const value = b.exhausted || b.flat ? esc(s.empty) : b.value !== null ? `${this._fmt(b.value)}<small>%</small>` : b.lowFlag || b.flagged ? esc(s.low) : "—";
     const quiet = b.binary ? b.deadBinary : b.value === null;
-    let detail = b.exhausted ? s.exhausted(this._ago(b.silentSince), b.before) : quiet ? s.silent(this._ago(b.silentSince ?? b.st.last_changed)) : s.changed(this._ago(b.st.last_changed));
+    let detail = b.exhausted ? s.exhausted(this._ago(b.silentSince), b.before) : b.flat ? s.changed(this._ago(b.silentSince)) : quiet ? s.silent(this._ago(b.silentSince ?? b.st.last_changed)) : s.changed(this._ago(b.st.last_changed));
     detail += this._nowText(b);
     const cat = this._group(b);
-    const icon = b.exhausted ? "mdi:battery-off-outline" : b.value === null && !b.lowFlag && !b.flagged ? "mdi:battery-unknown" : b.lowFlag || b.flagged || b.value < this._config.critical ? "mdi:battery-alert-variant-outline" : "mdi:battery-50";
+    const icon = b.exhausted ? "mdi:battery-off-outline" : b.value === null && !b.lowFlag && !b.flagged && !b.flat ? "mdi:battery-unknown" : b.lowFlag || b.flagged || b.flat || b.value < this._config.critical ? "mdi:battery-alert-variant-outline" : "mdi:battery-50";
     return `<div class="tile ${cls}" style="--c:${c};--t:${t}" data-entity="${esc(b.id)}" title="${esc(b.id)}" role="button" tabindex="0">
       <div class="row"><ha-icon icon="${icon}"></ha-icon><span class="name">${esc(b.name)}</span></div>
       <div class="value">${value}</div>
@@ -409,7 +421,7 @@ class BatteryCheckCard extends HTMLElement {
     let banner;
     if (d.replace.length || d.exhausted.length) banner = ["red", "mdi:battery-alert-variant-outline", s.replace(names([...d.exhausted, ...d.replace])), s.summaryBad(d.replace.length, d.watch.length, d.dead.length, d.ok.length, d.exhausted.length)];
     else if (d.watch.length) banner = ["amber", "mdi:battery-50", s.watch(names(d.watch)), s.summaryWatch(c.critical, d.dead.length, d.ok.length)];
-    else banner = [null, "mdi:battery-check", s.allGood(c.low), s.summaryGood(d.ok.length, d.dead.length)];
+    else banner = [null, "mdi:battery-check", d.dead.length && !d.ok.length ? s.groupDead : s.allGood(c.low, d.dead.length), s.summaryGood(d.ok.length, d.dead.length)];
     const [bc, bi, bt, bs] = banner;
 
     let okHtml = "";

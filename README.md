@@ -89,7 +89,7 @@ name_suffix:
 | `trend` | `true` | 30-day trend line on the batteries that need attention. |
 | `stable_hours` | `72` | Judge a battery on its **stable level**: the median of its real readings (above 0) of the last N hours. Values from 1 to 25 count as 26, the least that holds the 24 readings it needs. `0` = use the current value, as before 1.2.0: this also turns off *Probably exhausted* and the special treatment of a reading of 0. |
 | `exhausted_hours` | `48` | A silent battery is **probably exhausted** only after at least this many hours of real readings below `exhausted_below` in the 7 days before it went silent. |
-| `exhausted_below` | `25` | The level those readings must stay under. |
+| `exhausted_below` | `25` | The level those readings must stay under. Also used to tell a flat battery from a missing signal when the reading is 0 (see below). |
 | `language` | Home Assistant language | `en`, `it` or `cs`; other languages fall back to English. |
 
 ## How the card decides
@@ -106,11 +106,17 @@ name_suffix:
   least 24 hours of readings; until then, and for sensors without statistics, the current value is used. When the
   current value differs by 10 points or more, the tile or the chip says so.
 - **A reading of 0 is not a battery level** but a missing signal (many integrations report 0 when a device is out of
-  reach): it never puts a battery in *Replace*. For an hour with a 0 in it the card takes the highest reading of that
-  hour, not the mean.
+  reach): on its own it never puts a battery in *Replace*. For an hour with a 0 in it the card takes the highest reading
+  of that hour, not the mean.
+- **Flat battery on a device that still sends**: some sensors go on for days with their battery at 0. A battery at 0 is
+  in *Replace* as *empty* only when all of this is true: no real reading for 24 hours; its level was seen going down (in
+  the 7 days before the last real reading, at least 24 hours of readings, with the median of the last 12 below
+  `exhausted_below`); another sensor of the same device was updated in the last 24 hours, at least an hour after the
+  battery.
 - **Not responding**: the state is `unavailable` or `unknown`, or it is 0 and there has been no real reading for 24
-  hours; the tile says since when. Silence alone is never a flat battery. As soon as a reading above 0 arrives the
-  battery is no longer *Not responding* nor *Probably exhausted*.
+  hours and the battery is not flat as above; the tile says since when. Silence alone is never
+  a flat battery. As soon as a reading above 0 arrives the battery is no longer *Not responding* nor *Probably
+  exhausted*.
 - **Probably exhausted**: a sensor silent for at least 24 hours **after** a long run of real low readings: at least
   `exhausted_hours` (48) hours below `exhausted_below` (25%) in the 7 days before it went silent, with the median of
   the last 24 readings below it too. A sensor that goes silent with a good battery, or was never heard, is only *Not
